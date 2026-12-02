@@ -505,14 +505,13 @@ with tab_mapa:
 
     try:
         import folium
-        from streamlit_folium import st_folium
         import plotly.graph_objects as go
         libs_ok = True
     except ImportError:
         libs_ok = False
 
     if not libs_ok:
-        st.warning("Instala: `pip install folium streamlit-folium plotly`")
+        st.warning("Faltan las librerías del mapa (folium y plotly). Instálelas con `pip install -r requirements.txt`.")
     else:
         comunas_lista = [c for c in COMUNAS_MODELO if c in DATOS["historial"]]
         franjas_lista = FRANJAS_MODELO
@@ -627,7 +626,17 @@ with tab_mapa:
 
             if puntos:
                 lats = [q[0] for q in puntos]; lons = [q[1] for q in puntos]
-                m.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
+                limites = [[min(lats), min(lons)], [max(lats), max(lons)]]
+                m.fit_bounds(limites)
+                # Vuelve a encuadrar cuando el marco ya tiene su tamaño final y cada vez que cambia de tamaño,
+                # para que el mapa no abra alejado ni corrido si Leaflet calculó el zoom antes de tiempo.
+                m.get_root().html.add_child(folium.Element(
+                    "<script>window.addEventListener('load', function () {"
+                    f"var mapa = {m.get_name()}, limites = {json.dumps(limites)};"
+                    "var encuadrar = function () { mapa.invalidateSize(); mapa.fitBounds(limites); };"
+                    "encuadrar(); window.addEventListener('resize', encuadrar);"
+                    "});</script>"
+                ))
 
             # Leyenda manual
             extra = ""
@@ -636,16 +645,23 @@ with tab_mapa:
             if ver_puntos:
                 extra += "<br>○ Punto crítico"
             legend_html = f"""
-            <div style="position:fixed;bottom:30px;left:30px;background:white;
-                        padding:10px 14px;border-radius:8px;border:1px solid #ccc;
-                        font-size:13px;z-index:1000;line-height:1.8;color:#222">
+            <style>
+              .leyenda {{position:fixed;bottom:30px;left:30px;background:white;padding:10px 14px;
+                         border-radius:8px;border:1px solid #ccc;font-size:13px;z-index:1000;
+                         line-height:1.8;color:#222}}
+              @media (max-width: 500px) {{
+                .leyenda {{bottom:24px;left:8px;padding:5px 8px;font-size:11px;line-height:1.45}}
+              }}
+            </style>
+            <div class="leyenda">
               <b>Nivel de riesgo</b><br>
               <span style="color:{COLORES['Baja']}">●</span> Bajo (&lt;{pct(UMB_MEDIA)})<br>
               <span style="color:{COLORES['Media']}">●</span> Medio ({pct(UMB_MEDIA)} a {pct(UMB_ALTA)})<br>
               <span style="color:{COLORES['Alta']}">●</span> Alto (≥{pct(UMB_ALTA)}){extra}
             </div>"""
             m.get_root().html.add_child(folium.Element(legend_html))
-            st_folium(m, width=700, height=460, returned_objects=[])
+            # Marco de altura fija desde el inicio: Leaflet encuadra la ciudad con el tamaño definitivo
+            st.iframe(m.get_root().render(), height=470, alt="Mapa de riesgo por comuna")
             st.caption(f"Límites de las comunas: {DATOS['atribucion_mapa']}. "
                        "Toque una comuna para ver la acción recomendada." if HAY_PLAN
                        else f"Límites de las comunas: {DATOS['atribucion_mapa']}")
