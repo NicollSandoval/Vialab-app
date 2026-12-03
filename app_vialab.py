@@ -76,6 +76,7 @@ FICHA = DATOS.get("ficha_tecnica")                  # protocolo, comparación de
 PROT = (FICHA or {}).get("protocolo", {})
 ANIO_1, ANIO_2 = PROT.get("prueba", "2025"), PROT.get("fuera_de_tiempo", "2026")   # años de evaluación
 ANIO_2_CORTO = ANIO_2.split(" (")[0]                # «2026 (hasta el 20/09/2026)» → «2026»
+VF = PROT.get("validacion_final")                   # «21/09/2026 al 28/11/2026»: periodo que ningún modelo vio
 PCTL = DATOS["umbrales"].get("percentiles", {"ocurrencia_alta": 90, "ocurrencia_media": 70, "mortalidad_alta": 75})
 PREV = DATOS["prevalencia_ocurrencia"]              # tasa base por comuna y franja
 CORTE = date.fromisoformat(DATOS["historial_hasta"])
@@ -317,17 +318,23 @@ with tab_inicio:
 
     if METRICAS:
         m25, m26 = METRICAS["ocurrencia"]["prueba_2025"], METRICAS["ocurrencia"]["fuera_2026"]
+        mvf = METRICAS["ocurrencia"].get("validacion_final") if VF else None
         st.markdown("#### Qué valor genera")
-        st.markdown(
+        valor = (
             "Si la Secretaría atiende solo el **10 %** de las comunas y horarios con más riesgo, ahí ocurrió el "
             f"**{pct(m25['recall_10'], 0)}** de los casos con víctimas de 2025 y el "
             f"**{pct(m26['recall_10'], 0)}** de los de 2026. Ordenando solo por el historial reciente, sería el "
             f"{pct(m25['recall_10_historial'], 0)} y el {pct(m26['recall_10_historial'], 0)}."
         )
-        v1, v2 = st.columns(2)
-        for col, anio, m in ((v1, ANIO_1, m25), (v2, ANIO_2, m26)):
+        if mvf:
+            valor += (f" En la validación final, con los datos del {VF}, que no se usaron para construir ni ajustar "
+                      f"nada, fue el **{pct(mvf['recall_10'], 0)}** (historial: {pct(mvf['recall_10_historial'], 0)}).")
+        st.markdown(valor)
+        periodos = [(ANIO_1, m25), (ANIO_2, m26)] + ([("Validación final", mvf)] if mvf else [])
+        st.caption("Casos con víctimas encontrados en el 10 % de comunas y horarios con más riesgo:")
+        for col, (anio, m) in zip(st.columns(len(periodos)), periodos):
             ganancia = round(100 * m["recall_10"]) - round(100 * m["recall_10_historial"])
-            col.metric(f"Casos encontrados en {anio}", pct(m["recall_10"], 0),
+            col.metric(anio, pct(m["recall_10"], 0),
                        delta=f"{ganancia} puntos más que el historial", delta_color="normal")
 
     st.markdown("#### Cómo se usa")
@@ -492,6 +499,11 @@ with tab_sev:
             s25, s26 = METRICAS["severidad"]["prueba_2025"], METRICAS["severidad"]["fuera_2026"]
             nota_sev += (f" Con este criterio detectó el {pct(s25['sensibilidad'], 0)} de los siniestros mortales de "
                          f"2025 y el {pct(s26['sensibilidad'], 0)} de los de 2026.")
+            svf = METRICAS["severidad"].get("validacion_final") if VF else None
+            if svf:
+                nota_sev += (f" En la validación final ({VF}) detectó {round(svf['sensibilidad'] * svf['positivos'])} "
+                             f"de los {svf['positivos']}; es una cifra provisional, porque las clínicas pueden reportar "
+                             "fallecidos tarde.")
         st.caption(nota_sev)
         st.caption(f"Puntaje de alerta: {numero(puntaje, 2)}. La alerta se activa desde {numero(umbral, 2)}.")
 
@@ -892,9 +904,22 @@ with tab_info:
             f"{pct(alerta_min, 0)} y el {pct(alerta_max, 0)} de los siniestros con víctimas, y cerca de "
             f"{round(5 * (s25['precision'] + s26['precision']))} de cada 10 alertas corresponden a un siniestro mortal."
         )
+        mvf = METRICAS["ocurrencia"].get("validacion_final") if VF else None
+        svf = METRICAS["severidad"].get("validacion_final") if VF else None
+        if mvf:
+            acierta.append(
+                f"En la validación final, con los datos del {VF}, que no se usaron para construir ni ajustar los "
+                f"modelos ni los umbrales, el 10 % de comunas y horarios con más riesgo concentró el "
+                f"{pct(mvf['recall_10'], 0)} de los casos con víctimas (historial: {pct(mvf['recall_10_historial'], 0)}) "
+                f"y las franjas en riesgo alto o medio, el {pct(mvf['pct_victimas_en_alerta'], 0)}."
+                + (f" En la pestaña Severidad, el modelo detectó {round(svf['sensibilidad'] * svf['positivos'])} de los "
+                   f"{svf['positivos']} siniestros mortales; es una cifra provisional, porque las clínicas pueden "
+                   "reportar fallecidos tarde." if svf else "")
+            )
         st.markdown("#### Qué tan bien acierta\n" + "\n".join(f"- {x}" for x in acierta))
         if PROT:
-            st.caption(f"Medido con los datos de {ANIO_1} y de {ANIO_2}, que los modelos no usaron para aprender.")
+            st.caption(f"Medido con los datos de {ANIO_1}, de {ANIO_2}" + (f" y del {VF}" if mvf else "")
+                       + ", que los modelos no usaron para aprender.")
 
     fallas = []
     if ERR:
@@ -986,7 +1011,10 @@ with tab_info:
             st.markdown(
                 "##### Protocolo de evaluación\n"
                 f"- **Partición en el tiempo:** entrenamiento con {PROT['entrenamiento_final']}, prueba con "
-                f"{ANIO_1} y validación fuera de tiempo con {ANIO_2}.\n"
+                f"{ANIO_1} y validación fuera de tiempo con {ANIO_2}"
+                + (f"; validación final con los datos del {VF}, evaluada una sola vez con los modelos y los umbrales "
+                   "congelados" if VF else "")
+                + ".\n"
                 f"- **Hiperparámetros:** validación cruzada temporal de {len(pl)} pliegues ({cv}).\n"
                 f"- **Comparación de modelos:** bootstrap pareado de {miles(PROT['replicas_bootstrap'])} réplicas. Si "
                 "el intervalo del 95 % de la diferencia incluye el cero, no hay una diferencia clara.\n"
@@ -998,32 +1026,27 @@ with tab_info:
 
             mods = METRICAS.get("modelos", {})
             c_occ = (mods.get("ocurrencia_params") or {}).get("C")
-            a25, a26 = m25["matriz_alerta"], m26["matriz_alerta"]
-            h25, h26 = m25["matriz_alta"], m26["matriz_alta"]
             prf = lambda m: f"{pct(m['precision'])} / {pct(m['recall'])} / {numero(m['f1'], 3)}"
-            filas = [
-                ("Comunas × franjas × días evaluados", miles(m25["n"]), miles(m26["n"])),
-                ("Con al menos un siniestro con víctimas", f"{miles(m25['positivos'])} ({pct(m25['prevalencia'])})",
-                 f"{miles(m26['positivos'])} ({pct(m26['prevalencia'])})"),
-                ("ROC-AUC", numero(m25["roc_auc"], 3), numero(m26["roc_auc"], 3)),
-                ("AUC-PR (veces el azar)", f"{numero(m25['auc_pr'], 4)} ({numero(m25['auc_pr_sobre_azar'])})",
-                 f"{numero(m26['auc_pr'], 4)} ({numero(m26['auc_pr_sobre_azar'])})"),
-                ("Captura con el 10 % y el 30 % de mayor riesgo", f"{pct(m25['recall_10'])} y {pct(m25['recall_30'])}",
-                 f"{pct(m26['recall_10'])} y {pct(m26['recall_30'])}"),
+            per = [(ANIO_1, m25), (ANIO_2, m26)] + ([(f"Validación final ({VF})", mvf)] if mvf else [])
+            indicadores = [
+                ("Comunas × franjas × días evaluados", lambda m: miles(m["n"])),
+                ("Con al menos un siniestro con víctimas", lambda m: f"{miles(m['positivos'])} ({pct(m['prevalencia'])})"),
+                ("ROC-AUC", lambda m: numero(m["roc_auc"], 3)),
+                ("AUC-PR (veces el azar)", lambda m: f"{numero(m['auc_pr'], 4)} ({numero(m['auc_pr_sobre_azar'])})"),
+                ("Captura con el 10 % y el 30 % de mayor riesgo", lambda m: f"{pct(m['recall_10'])} y {pct(m['recall_30'])}"),
                 ("Lo mismo ordenando por el historial de 90 días",
-                 f"{pct(m25['recall_10_historial'])} y {pct(m25['recall_30_historial'])}",
-                 f"{pct(m26['recall_10_historial'])} y {pct(m26['recall_30_historial'])}"),
-                ("Razón de calibración (riesgo promedio / frecuencia real)", numero(m25["razon_calibracion"], 2),
-                 numero(m26["razon_calibracion"], 2)),
-                ("Riesgo alto o medio: celdas marcadas", pct(a25["pct_marcadas"]), pct(a26["pct_marcadas"])),
-                ("Riesgo alto o medio: Precision / Recall / F1", prf(a25), prf(a26)),
-                ("Riesgo alto: Precision / Recall / F1", prf(h25), prf(h26)),
+                 lambda m: f"{pct(m['recall_10_historial'])} y {pct(m['recall_30_historial'])}"),
+                ("Razón de calibración (riesgo promedio / frecuencia real)", lambda m: numero(m["razon_calibracion"], 2)),
+                ("Riesgo alto o medio: celdas marcadas", lambda m: pct(m["matriz_alerta"]["pct_marcadas"])),
+                ("Riesgo alto o medio: Precision / Recall / F1", lambda m: prf(m["matriz_alerta"])),
+                ("Riesgo alto: Precision / Recall / F1", lambda m: prf(m["matriz_alta"])),
                 ("Celdas con un siniestro mortal que quedan en riesgo alto o medio",
-                 pct(m25["pct_mortales_en_alerta"]), pct(m26["pct_mortales_en_alerta"])),
+                 lambda m: pct(m["pct_mortales_en_alerta"])),
             ]
+            filas = [(nombre, *(f(m) for _, m in per)) for nombre, f in indicadores]
             st.markdown(
                 "##### Modelo de ocurrencia que usa la app\n"
-                + tabla_md(["Indicador", ANIO_1, ANIO_2], filas)
+                + tabla_md(["Indicador"] + [a for a, _ in per], filas)
             )
             st.caption(
                 f"{art_occ['modelo']}" + (f" con C = {numero_corto(c_occ)}" if c_occ is not None else "")
