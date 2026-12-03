@@ -330,10 +330,11 @@ with tab_inicio:
             valor += (f" En la validación final, con los datos del {VF}, que no se usaron para construir ni ajustar "
                       f"nada, fue el **{pct(mvf['recall_10'], 0)}** (historial: {pct(mvf['recall_10_historial'], 0)}).")
         st.markdown(valor)
-        periodos = [(ANIO_1, m25), (ANIO_2, m26)] + ([("la validación final", mvf)] if mvf else [])
+        periodos = [(ANIO_1, m25), (ANIO_2, m26)] + ([("Validación final", mvf)] if mvf else [])
+        st.caption("Casos con víctimas encontrados en el 10 % de comunas y horarios con más riesgo:")
         for col, (anio, m) in zip(st.columns(len(periodos)), periodos):
             ganancia = round(100 * m["recall_10"]) - round(100 * m["recall_10_historial"])
-            col.metric(f"Casos encontrados en {anio}", pct(m["recall_10"], 0),
+            col.metric(anio, pct(m["recall_10"], 0),
                        delta=f"{ganancia} puntos más que el historial", delta_color="normal")
 
     st.markdown("#### Cómo se usa")
