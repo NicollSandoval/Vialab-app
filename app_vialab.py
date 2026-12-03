@@ -72,8 +72,14 @@ ACCIONES = DATOS.get("acciones", {})                # matriz de 6 acciones: ocur
 CTX = DATOS.get("mortalidad_contexto")              # coeficientes de la mortalidad según el contexto
 PUNTOS = DATOS.get("puntos_criticos", [])           # sitios con 4 o más siniestros con víctimas a menos de 150 m
 METRICAS = DATOS.get("metricas")
+FICHA = DATOS.get("ficha_tecnica")                  # protocolo, comparación de modelos y variables probadas
+PROT = (FICHA or {}).get("protocolo", {})
+ANIO_1, ANIO_2 = PROT.get("prueba", "2025"), PROT.get("fuera_de_tiempo", "2026")   # años de evaluación
+ANIO_2_CORTO = ANIO_2.split(" (")[0]                # «2026 (hasta el 20/09/2026)» → «2026»
+PCTL = DATOS["umbrales"].get("percentiles", {"ocurrencia_alta": 90, "ocurrencia_media": 70, "mortalidad_alta": 75})
 PREV = DATOS["prevalencia_ocurrencia"]              # tasa base por comuna y franja
 CORTE = date.fromisoformat(DATOS["historial_hasta"])
+DIAS_AVISO = 45                                     # días después del corte desde los que la app avisa
 FESTIVOS = set(DATOS["festivos"])
 COMUNAS = {c["id"]: c for c in DATOS["comunas"]}
 DIAS_SEMANA = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
@@ -115,6 +121,28 @@ def miles(n: int) -> str:
 
 def cantidad(n: int, uno: str, varios: str) -> str:
     return f"{n} {uno if n == 1 else varios}"
+
+def numero_corto(x: float) -> str:
+    """0.1 → «0,1»; 10.0 → «10»."""
+    return f"{x:g}".replace(".", ",")
+
+def con_signo(x: float, decimales: int = 4) -> str:
+    """Diferencia con signo: 0.0012 → «+0,0012»; −0.0036 → «−0,0036»."""
+    x = 0.0 if abs(x) < 0.5 * 10 ** -decimales else x
+    return ("+" if x >= 0 else "−") + numero(abs(x), decimales)
+
+def lista_es(items: list) -> str:
+    """["08", "09", "10"] → «08, 09 y 10»."""
+    items = [str(x) for x in items]
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " y " + items[-1]
+
+def uno_de_cada(p: float) -> str:
+    """0.0348 → «1 de cada 29»."""
+    return f"1 de cada {round(1 / p)}" if p > 0 else "ninguno"
+
+def tabla_md(encabezados: list, filas: list) -> str:
+    return ("| " + " | ".join(encabezados) + " |\n|" + "---|" * len(encabezados) + "\n"
+            + "\n".join("| " + " | ".join(str(c) for c in f) + " |" for f in filas))
 
 def sin_tildes(texto: str) -> str:
     return "".join(ch for ch in unicodedata.normalize("NFD", texto)
@@ -233,7 +261,7 @@ def enlace_ruta(p: dict) -> str:
 
 def aviso_corte(fecha: date):
     dias = (fecha - CORTE).days
-    if dias > 45:
+    if dias > DIAS_AVISO:
         st.warning(
             f"El historial reciente llega hasta el {CORTE:%d/%m/%Y} (último corte del Observatorio). "
             f"La fecha elegida está {dias} días después: la predicción usa ese historial y puede estar "
@@ -245,10 +273,12 @@ def aviso_corte(fecha: date):
             "corte, no el que había en esa fecha."
         )
 
+APROBADOS = DATOS["umbrales"].get("aprobados")
 REGLA_NIVELES = (
-    f"Alta: {pct(UMB_ALTA)} o más (el 10 % de celdas de mayor riesgo en 2024) · "
-    f"Media: {pct(UMB_MEDIA)} a {pct(UMB_ALTA)} · Baja: menos de {pct(UMB_MEDIA)}. "
-    "Umbrales aprobados por el equipo el 19-oct-2026."
+    f"Riesgo alto: {pct(UMB_ALTA)} o más (el {100 - PCTL['ocurrencia_alta']} % de comunas y horarios con más riesgo "
+    f"en {DATOS['umbrales'].get('anio_referencia', 2024)}) · medio: {pct(UMB_MEDIA)} a {pct(UMB_ALTA)} · "
+    f"bajo: menos de {pct(UMB_MEDIA)}."
+    + (f" Niveles aprobados por el equipo el {date.fromisoformat(APROBADOS):%d/%m/%Y}." if APROBADOS else "")
 )
 
 st.caption(f"Historial de siniestros con víctimas al {CORTE:%d/%m/%Y}. "
@@ -289,13 +319,13 @@ with tab_inicio:
         m25, m26 = METRICAS["ocurrencia"]["prueba_2025"], METRICAS["ocurrencia"]["fuera_2026"]
         st.markdown("#### Qué valor genera")
         st.markdown(
-            "Si la Secretaría atiende solo el **10 %** de las combinaciones de comuna y franja con mayor riesgo, "
-            f"encuentra el **{pct(m25['recall_10'], 0)}** de los casos con víctimas en 2025 y el "
-            f"**{pct(m26['recall_10'], 0)}** en 2026. Ordenando solo por el historial reciente, encuentra el "
+            "Si la Secretaría atiende solo el **10 %** de las comunas y horarios con más riesgo, ahí ocurrió el "
+            f"**{pct(m25['recall_10'], 0)}** de los casos con víctimas de 2025 y el "
+            f"**{pct(m26['recall_10'], 0)}** de los de 2026. Ordenando solo por el historial reciente, sería el "
             f"{pct(m25['recall_10_historial'], 0)} y el {pct(m26['recall_10_historial'], 0)}."
         )
         v1, v2 = st.columns(2)
-        for col, anio, m in ((v1, "2025", m25), (v2, "2026 (enero a septiembre)", m26)):
+        for col, anio, m in ((v1, ANIO_1, m25), (v2, ANIO_2, m26)):
             ganancia = round(100 * m["recall_10"]) - round(100 * m["recall_10_historial"])
             col.metric(f"Casos encontrados en {anio}", pct(m["recall_10"], 0),
                        delta=f"{ganancia} puntos más que el historial", delta_color="normal")
@@ -326,7 +356,7 @@ with tab_inicio:
             )
         )
         nota = "El ejemplo se calcula con la fecha de hoy y el mismo procedimiento del Plan del turno."
-        if (HOY - CORTE).days > 45:
+        if (HOY - CORTE).days > DIAS_AVISO:
             nota += f" Usa el historial de siniestros al {CORTE:%d/%m/%Y}."
         st.caption(nota)
 
@@ -368,23 +398,25 @@ with tab_occ:
 
     aviso_corte(fecha)
 
-    if st.button("Predecir ocurrencia", type="primary", key="btn_ocurrencia"):
+    if st.button("Calcular el riesgo", type="primary", key="btn_ocurrencia"):
         prob = predecir(art_occ, fila_ocurrencia(comuna, franja, dia, mes, festivo, h))
         nivel = nivel_ocurrencia(prob)
         st.divider()
         c1, c2 = st.columns([1, 2])
         with c1:
-            st.metric("Probabilidad", pct(prob))
+            st.metric("Riesgo estimado", pct(prob))
         with c2:
             st.markdown(f"### :{COLOR_ST[nivel]}[{ICONO[nivel]} Riesgo {ADJETIVO[nivel]}]")
-            st.caption(f"{numero(prob / PREV)} veces el promedio de la ciudad ({pct(PREV)} por comuna y franja)")
+            veces = prob / PREV
+            st.caption(f"{numero(veces)} veces el promedio de la ciudad ({pct(PREV)})" if veces >= 1.05 else
+                       f"Por debajo del promedio de la ciudad ({pct(PREV)})" if veces <= 0.95 else
+                       f"Similar al promedio de la ciudad ({pct(PREV)})")
         if HAY_PLAN:
             pm = mortalidad_contexto(comuna, franja, dia, mes, festivo)
             nivel_m = nivel_mortalidad(pm, mes)
             st.markdown(f"**Acción recomendada:** {accion(nivel, nivel_m)}")
             st.caption(texto_mortalidad(pm, nivel_m, mes))
         st.caption(REGLA_NIVELES)
-        st.caption(f"Modelo: {art_occ['modelo']}")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SEVERIDAD (ANÁLISIS)
@@ -454,30 +486,32 @@ with tab_sev:
             st.markdown("### :red[🔴 Alerta de mortalidad alta]")
         else:
             st.markdown("### :green[🟢 Sin alerta de mortalidad alta]")
-        st.caption(
-            "El modelo usa pesos por clase para no dejar pasar casos mortales: su salida es un puntaje de "
-            "alerta, no una probabilidad (en promedio es unas 2,8 veces la frecuencia real). Con este umbral "
-            "detectó el 82 % de los siniestros mortales de 2025 y el 73 % de los de 2026."
-        )
-        st.caption(f"Puntaje {numero(puntaje, 2)} frente a un umbral de {numero(umbral, 2)} · Modelo: {art_sev['modelo']}")
+        nota_sev = ("El modelo está ajustado para no dejar pasar casos mortales: su resultado es un puntaje de alerta, "
+                    "no una probabilidad.")
+        if METRICAS:
+            s25, s26 = METRICAS["severidad"]["prueba_2025"], METRICAS["severidad"]["fuera_2026"]
+            nota_sev += (f" Con este criterio detectó el {pct(s25['sensibilidad'], 0)} de los siniestros mortales de "
+                         f"2025 y el {pct(s26['sensibilidad'], 0)} de los de 2026.")
+        st.caption(nota_sev)
+        st.caption(f"Puntaje de alerta: {numero(puntaje, 2)}. La alerta se activa desde {numero(umbral, 2)}.")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # MAPA DE RIESGO
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab_mapa:
-    st.subheader("Mapa de riesgo de ocurrencia por comuna")
-    st.caption("Predice para todas las comunas y franjas de la fecha elegida, con el historial real de cada comuna")
+    st.subheader("Mapa de riesgo por comuna")
+    st.caption("Calcula el riesgo de todas las comunas y franjas en la fecha elegida, con el historial reciente de "
+               "cada comuna.")
 
     try:
         import folium
-        from streamlit_folium import st_folium
         import plotly.graph_objects as go
         libs_ok = True
     except ImportError:
         libs_ok = False
 
     if not libs_ok:
-        st.warning("Instala: `pip install folium streamlit-folium plotly`")
+        st.warning("Faltan las librerías del mapa (folium y plotly). Instálelas con `pip install -r requirements.txt`.")
     else:
         comunas_lista = [c for c in COMUNAS_MODELO if c in DATOS["historial"]]
         franjas_lista = FRANJAS_MODELO
@@ -514,22 +548,22 @@ with tab_mapa:
                 text=[pct(v) for v in avg_franja.values],
                 textposition="outside",
             ))
-            for valor, nombre in [(UMB_MEDIA, "media"), (UMB_ALTA, "alta")]:
+            for valor, nombre in [(UMB_MEDIA, "riesgo medio"), (UMB_ALTA, "riesgo alto")]:
                 fig_bar.add_hline(y=valor, line_dash="dot", line_color="gray",
-                                  annotation_text=f"umbral {nombre}", annotation_position="top left")
+                                  annotation_text=nombre, annotation_position="top left")
             fig_bar.update_layout(
                 height=300,
                 margin=dict(t=20, b=20, l=20, r=20),
                 yaxis=dict(tickformat=".0%", range=[0, max(avg_franja.max(), UMB_ALTA) * 1.4]),
                 xaxis=dict(type="category", title="Franja horaria"),
-                yaxis_title="Probabilidad",
+                yaxis_title="Riesgo estimado",
                 plot_bgcolor="rgba(0,0,0,0)",
                 paper_bgcolor="rgba(0,0,0,0)",
             )
             st.plotly_chart(fig_bar, width="stretch")
 
             # ── 2. MAPA — franja seleccionada ─────────────────────────────
-            st.markdown(f"#### Mapa — franja {franja_m}")
+            st.markdown(f"#### Mapa de la franja {texto_franja(franja_m)}")
             probs_franja = df_matriz[franja_m]
             m = folium.Map(location=[2.935, -75.282], zoom_start=13, tiles="OpenStreetMap")
             puntos = []
@@ -540,7 +574,7 @@ with tab_mapa:
                     continue
                 nivel = nivel_ocurrencia(p)
                 texto = f"{nombre_comuna(com)}: {pct(p)} · riesgo {ADJETIVO[nivel]}"
-                detalle = f"<b>{nombre_comuna(com)}</b><br>Probabilidad: {pct(p)}<br>Riesgo {ADJETIVO[nivel]}"
+                detalle = f"<b>{nombre_comuna(com)}</b><br>Riesgo estimado: {pct(p)}<br>Riesgo {ADJETIVO[nivel]}"
                 borde = {"color": "#34495e", "weight": 1}
                 if HAY_PLAN:
                     nivel_m = nivel_mortalidad(mortalidad_contexto(com, franja_m, dia_m, mes_m, festivo_m), mes_m)
@@ -592,7 +626,17 @@ with tab_mapa:
 
             if puntos:
                 lats = [q[0] for q in puntos]; lons = [q[1] for q in puntos]
-                m.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
+                limites = [[min(lats), min(lons)], [max(lats), max(lons)]]
+                m.fit_bounds(limites)
+                # Vuelve a encuadrar cuando el marco ya tiene su tamaño final y cada vez que cambia de tamaño,
+                # para que el mapa no abra alejado ni corrido si Leaflet calculó el zoom antes de tiempo.
+                m.get_root().html.add_child(folium.Element(
+                    "<script>window.addEventListener('load', function () {"
+                    f"var mapa = {m.get_name()}, limites = {json.dumps(limites)};"
+                    "var encuadrar = function () { mapa.invalidateSize(); mapa.fitBounds(limites); };"
+                    "encuadrar(); window.addEventListener('resize', encuadrar);"
+                    "});</script>"
+                ))
 
             # Leyenda manual
             extra = ""
@@ -601,18 +645,25 @@ with tab_mapa:
             if ver_puntos:
                 extra += "<br>○ Punto crítico"
             legend_html = f"""
-            <div style="position:fixed;bottom:30px;left:30px;background:white;
-                        padding:10px 14px;border-radius:8px;border:1px solid #ccc;
-                        font-size:13px;z-index:1000;line-height:1.8;color:#222">
+            <style>
+              .leyenda {{position:fixed;bottom:30px;left:30px;background:white;padding:10px 14px;
+                         border-radius:8px;border:1px solid #ccc;font-size:13px;z-index:1000;
+                         line-height:1.8;color:#222}}
+              @media (max-width: 500px) {{
+                .leyenda {{bottom:24px;left:8px;padding:5px 8px;font-size:11px;line-height:1.45}}
+              }}
+            </style>
+            <div class="leyenda">
               <b>Nivel de riesgo</b><br>
               <span style="color:{COLORES['Baja']}">●</span> Bajo (&lt;{pct(UMB_MEDIA)})<br>
               <span style="color:{COLORES['Media']}">●</span> Medio ({pct(UMB_MEDIA)} a {pct(UMB_ALTA)})<br>
               <span style="color:{COLORES['Alta']}">●</span> Alto (≥{pct(UMB_ALTA)}){extra}
             </div>"""
             m.get_root().html.add_child(folium.Element(legend_html))
-            st_folium(m, width=700, height=460, returned_objects=[])
+            # Marco de altura fija desde el inicio: Leaflet encuadra la ciudad con el tamaño definitivo
+            st.iframe(m.get_root().render(), height=470, alt="Mapa de riesgo por comuna")
             st.caption(f"Límites de las comunas: {DATOS['atribucion_mapa']}. "
-                       "Toca una comuna para ver la acción recomendada." if HAY_PLAN
+                       "Toque una comuna para ver la acción recomendada." if HAY_PLAN
                        else f"Límites de las comunas: {DATOS['atribucion_mapa']}")
             if ver_puntos:
                 st.caption(f"Puntos críticos: {DATOS.get('puntos_regla', '')}. Se muestran los tres con más "
@@ -620,7 +671,7 @@ with tab_mapa:
 
             # ── 3. GRILLA DE CALOR — comunas × franjas ────────────────────
             st.divider()
-            st.markdown("#### Grilla de riesgo — todas las comunas y franjas")
+            st.markdown("#### Riesgo de todas las comunas y franjas")
 
             codigos = {"Baja": 0, "Media": 1, "Alta": 2}
             z_vals  = [[codigos[nivel_ocurrencia(v)] for v in row] for row in df_matriz.values]
@@ -696,7 +747,7 @@ with tab_plan:
         for i, (r, n_ag, n_un) in enumerate(zip(prioridades, rep_agentes, rep_unidades), 1):
             nivel = r["nivel"]
             with st.container(border=True):
-                etiquetas = f":{COLOR_ST[nivel]}[{ICONO[nivel]} Ocurrencia {nivel.lower()} · {pct(r['p'])}]"
+                etiquetas = f":{COLOR_ST[nivel]}[{ICONO[nivel]} Riesgo {ADJETIVO[nivel]} · {pct(r['p'])}]"
                 if r["nivel_m"] == "Alta":
                     etiquetas += " · :red[Señal de mortalidad alta]"
                 st.markdown(f"**{i}. {nombre_comuna(r['comuna'])}**  \n{etiquetas}")
@@ -705,7 +756,7 @@ with tab_plan:
                 c2.metric("Unidades", n_un)
                 c3.markdown(f"**Acción recomendada**  \n{r['accion']}")
                 if nivel == "Baja":
-                    st.caption("Ocurrencia baja: considera reasignar estos recursos a una zona de mayor riesgo.")
+                    st.caption("Riesgo bajo: considere reasignar estos recursos a una zona de mayor riesgo.")
                 pts = puntos_de(r["comuna"], franja_p)
                 if pts:
                     with st.expander(f"Puntos críticos de la comuna ({len(pts)})"):
@@ -715,7 +766,7 @@ with tab_plan:
                                 f"con víctimas en total · {pt['mortales']} mortales · "
                                 f"[Ver en Google Maps]({enlace_ver(pt)}) · [Cómo llegar]({enlace_ruta(pt)})"
                             )
-            lineas.append(f"{i}. {nombre_comuna(r['comuna'])}: ocurrencia {nivel.lower()} ({pct(r['p'])})"
+            lineas.append(f"{i}. {nombre_comuna(r['comuna'])}: riesgo {ADJETIVO[nivel]} ({pct(r['p'])})"
                           f"{', señal de mortalidad alta' if r['nivel_m'] == 'Alta' else ''}. "
                           f"{cantidad(n_ag, 'agente', 'agentes')} y {cantidad(n_un, 'unidad', 'unidades')}.")
             lineas.append(f"   Acción: {r['accion']}")
@@ -732,124 +783,405 @@ with tab_plan:
         st.dataframe(
             pd.DataFrame([{
                 "Comuna": nombre_comuna(r["comuna"]),
-                "Probabilidad": pct(r["p"]),
-                "Ocurrencia": r["nivel"],
+                "Riesgo estimado": pct(r["p"]),
+                "Nivel de riesgo": ADJETIVO[r["nivel"]].capitalize(),
                 "Señal de mortalidad": r["nivel_m"],
                 "Acción recomendada": r["accion"],
             } for r in filas_turno]),
             hide_index=True,
         )
         st.caption("Los agentes y las unidades se reparten entre las zonas priorizadas en proporción a su "
-                   "probabilidad de ocurrencia. " + REGLA_NIVELES)
+                   "riesgo estimado. " + REGLA_NIVELES)
         mes_p = f"{fecha_p.month:02d}"
         st.caption(
             "La señal de mortalidad orienta el tipo de acción, pero no cambia el reparto de recursos. Se activa "
-            "cuando la probabilidad estimada de que un siniestro con víctimas sea mortal supera el percentil 75 de su "
-            f"mes en 2024 (en {MESES_NOMBRE[fecha_p.month - 1]}: {pct(umbral_mortalidad(mes_p))})."
+            "cuando la probabilidad de que un siniestro con víctimas sea mortal está en el "
+            f"{100 - PCTL['mortalidad_alta']} % más alto de su mes en {DATOS['umbrales'].get('anio_referencia', 2024)} "
+            f"(en {MESES_NOMBRE[fecha_p.month - 1]}, desde el {pct(umbral_mortalidad(mes_p))})."
             if UMB_MORT_MES else
             "La señal de mortalidad orienta el tipo de acción, pero no cambia el reparto de recursos. Se activa "
-            f"cuando la probabilidad estimada de que un siniestro con víctimas sea mortal supera el {pct(UMB_MORT)}."
+            f"cuando la probabilidad de que un siniestro con víctimas sea mortal supera el {pct(UMB_MORT)}."
         )
         if sum(r["nivel_m"] == "Alta" for r in filas_turno) >= 0.8 * len(filas_turno):
             st.caption("En esta franja la señal sale en casi todas las comunas: en la madrugada y los fines de semana "
                        "los siniestros con víctimas tienen más probabilidad de ser mortales en toda la ciudad.")
         meses_alerta = [MESES_NOMBRE[int(x) - 1] for x in CTX.get("meses_alerta_frecuente", [])]
         if meses_alerta:
-            st.caption(
-                f"En {', '.join(meses_alerta[:-1])} y {meses_alerta[-1]} la señal aparece en más de la mitad de las "
-                "comunas y franjas; el equipo está ajustando ese umbral."
-                if len(meses_alerta) > 1 else
-                f"En {meses_alerta[0]} la señal aparece en más de la mitad de las comunas y franjas; el equipo está "
-                "ajustando ese umbral."
-            )
+            st.caption(f"En {lista_es(meses_alerta)} la señal aparece en más de la mitad de las comunas y franjas, por "
+                       "el efecto del mes.")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CÓMO FUNCIONA
 # ═══════════════════════════════════════════════════════════════════════════════
 with tab_info:
     st.subheader("Cómo funciona VIALAB")
+    TOP_ALTA, TOP_MEDIA = 100 - PCTL["ocurrencia_alta"], 100 - PCTL["ocurrencia_media"]
+    ERR = (METRICAS or {}).get("errores")
 
+    def etiqueta_comuna(cid: str) -> str:
+        """«08» → «08 (Suroriental)»."""
+        return f"{cid} ({COMUNAS[cid]['nombre']})" if cid in COMUNAS else cid
+
+    # ── Nivel 1: para quien usa la herramienta ────────────────────────────────
     st.markdown(
         "#### Para qué sirve\n"
-        "VIALAB apoya la preparación de los operativos preventivos de tránsito en Neiva. Para cada comuna y "
-        "franja de 4 horas estima la probabilidad de que ocurra al menos un siniestro con víctimas. Con eso "
-        "ordena las zonas, recomienda una acción y reparte los recursos del turno.\n\n"
-        "Se usa antes de cada turno; no trabaja en tiempo real. La herramienta propone y el funcionario decide."
+        "VIALAB ordena las comunas de Neiva según el riesgo de que ocurra al menos un siniestro con víctimas en cada "
+        "franja de 4 horas. Con eso recomienda una acción para cada comuna y reparte los agentes y las unidades "
+        "disponibles. Se usa antes de cada turno, no en tiempo real. La herramienta propone y el funcionario decide."
     )
 
-    st.markdown(
-        "#### Qué hace la IA y qué no\n"
-        "- **Modelos de IA.** Una regresión logística estima la probabilidad de ocurrencia con la comuna, la "
-        "franja, el día de la semana, el mes, si es festivo y el historial reciente de siniestros con víctimas "
-        "(90 y 365 días). Otra estima qué tan probable es que un siniestro con víctimas sea mortal en ese mismo "
-        "contexto; se muestra como una señal de apoyo para elegir el tipo de acción.\n"
-        "- **Conteos históricos.** El historial que se muestra"
-        + (" y los puntos críticos son conteos" if PUNTOS else " es un conteo")
-        + " de los registros, no predicciones.\n"
-        "- **Reglas del equipo.** Los niveles de riesgo y la acción recomendada salen de umbrales y de una "
-        "matriz de seis acciones que aprobó el equipo VIALAB."
-        + (" La señal de mortalidad usa un umbral distinto para cada mes (el percentil 75 de ese mes en 2024), "
-           "para que no se active en casi todas las comunas en los meses de mayor mortalidad." if UMB_MORT_MES else "")
-    )
+    lectura = [
+        f"{ICONO['Alta']} **Riesgo alto** ({pct(UMB_ALTA)} o más): la comuna está, en esa franja, entre el "
+        f"{TOP_ALTA} % de comunas y horarios con más riesgo.",
+        f"{ICONO['Media']} **Riesgo medio** ({pct(UMB_MEDIA)} a {pct(UMB_ALTA)}): entre el {TOP_ALTA} % y el "
+        f"{TOP_MEDIA} % con más riesgo.",
+        f"{ICONO['Baja']} **Riesgo bajo** (menos de {pct(UMB_MEDIA)}): el resto.",
+        "**Riesgo estimado:** de cada 100 franjas con condiciones como esas, en cuántas se espera al menos un "
+        f"siniestro con víctimas. El promedio de la ciudad es {pct(PREV)}, así que un {pct(UMB_ALTA)} ya es alto.",
+    ]
+    if HAY_PLAN:
+        lectura += [
+            "**Señal de mortalidad alta:** si ocurre un siniestro con víctimas, es más probable de lo normal para ese "
+            "mes que sea mortal. Cambia el tipo de acción, no el número de agentes.",
+            f"**Acción recomendada:** sale de una tabla de {len(ACCIONES)} acciones que combina el nivel de riesgo y "
+            "la señal de mortalidad.",
+        ]
+    st.markdown("#### Cómo leer los resultados\n" + "\n".join(f"- {x}" for x in lectura))
+
+    periodo = f" de {PROT['entrenamiento_final']}" if PROT.get("entrenamiento_final") else ""
+    ia = [f"**El riesgo lo estima la IA.** Un modelo aprendió con los siniestros{periodo} cómo cambia el riesgo "
+          "según la comuna, la franja, el día, el mes, los festivos y el historial reciente."]
+    if HAY_PLAN:
+        ia.append("**La señal de mortalidad, también.** Otro modelo estima, con la comuna, la franja, el día, el mes y "
+                  "los festivos, qué tan probable es que un siniestro con víctimas sea mortal.")
+    ia += [
+        "**En la pestaña Severidad, otro modelo** analiza un siniestro que ya ocurrió con sus datos (clase de evento, "
+        "actores, vehículos). Sirve para explicar y orientar la pedagogía, no para planear operativos.",
+        "**No son IA** el historial que se muestra (un conteo de los registros)"
+        + (", los puntos críticos" if PUNTOS else "")
+        + " ni las reglas del equipo, que fijan los niveles de riesgo, la acción recomendada y el reparto de los "
+        "recursos.",
+    ]
+    st.markdown("#### Qué hace la inteligencia artificial y qué no\n" + "\n".join(f"- {x}" for x in ia))
 
     if METRICAS:
         m25, m26 = METRICAS["ocurrencia"]["prueba_2025"], METRICAS["ocurrencia"]["fuera_2026"]
-        filas_met = [
-            ("Combinaciones de comuna, franja y día evaluadas", miles(m25["n"]), miles(m26["n"])),
-            ("Con al menos un siniestro con víctimas", pct(m25["prevalencia"]), pct(m26["prevalencia"])),
-            ("Aciertos si solo se cubre el 10 % de mayor riesgo", pct(m25["recall_10"], 0), pct(m26["recall_10"], 0)),
-            ("El mismo indicador ordenando solo por el historial de 90 días",
-             pct(m25["recall_10_historial"], 0), pct(m26["recall_10_historial"], 0)),
-            ("Combinaciones que quedan en riesgo alto o medio", pct(m25["pct_celdas_alerta"], 0), pct(m26["pct_celdas_alerta"], 0)),
-            ("Casos con víctimas que caen en riesgo alto o medio", pct(m25["pct_victimas_en_alerta"], 0), pct(m26["pct_victimas_en_alerta"], 0)),
-            ("Casos con siniestro mortal que caen en riesgo alto o medio", pct(m25["pct_mortales_en_alerta"], 0), pct(m26["pct_mortales_en_alerta"], 0)),
-            ("ROC-AUC (0,5 es azar y 1 es perfecto)", numero(m25["roc_auc"], 2), numero(m26["roc_auc"], 2)),
-        ]
-        tabla_md = "| Indicador | 2025 | 2026 (ene a sep) |\n|---|---|---|\n" + "\n".join(
-            f"| {a} | {b} | {c} |" for a, b, c in filas_met)
-        st.markdown(
-            "#### Qué tan bien funciona\n"
-            "El modelo de ocurrencia se evaluó con los datos de 2025 y de 2026 (enero a septiembre).\n\n" + tabla_md
-        )
-        st.markdown(
-            f"**Cómo leerlo.** Un siniestro con víctimas en una comuna y franja concretas es poco frecuente: pasa en "
-            f"menos del 2 % de los casos. Por eso las probabilidades son bajas y la herramienta sirve para ordenar "
-            f"prioridades, no para afirmar que habrá un siniestro. Al azar, cubrir el 10 % de las combinaciones "
-            f"encontraría el 10 % de los casos; el modelo encontró el {pct(m25['recall_10'], 0)} en 2025 y el "
-            f"{pct(m26['recall_10'], 0)} en 2026."
-        )
         s25, s26 = METRICAS["severidad"]["prueba_2025"], METRICAS["severidad"]["fuera_2026"]
+        acierta = [
+            "Si se atiende solo el 10 % de las comunas y horarios con más riesgo, ahí ocurrió el "
+            f"**{pct(m25['recall_10'], 0)}** de los casos con víctimas de 2025 y el **{pct(m26['recall_10'], 0)}** "
+            "de los de 2026. Al azar sería el 10 %; ordenando solo por el historial reciente, el "
+            f"{pct(m25['recall_10_historial'], 0)} y el {pct(m26['recall_10_historial'], 0)}.",
+            f"Las comunas y horarios en riesgo alto o medio son el {pct(m25['pct_celdas_alerta'], 0)} del total en "
+            f"2025 y el {pct(m26['pct_celdas_alerta'], 0)} en 2026, y en ellos ocurrió el "
+            f"{pct(m25['pct_victimas_en_alerta'], 0)} y el {pct(m26['pct_victimas_en_alerta'], 0)} de los casos con "
+            "víctimas.",
+        ]
+        if ERR:
+            prec, prev_ev = ERR["matriz_alerta"]["precision"], ERR["prevalencia"]
+            acierta.append(
+                "Un siniestro con víctimas en una comuna y una franja concretas es raro: pasa en "
+                f"{uno_de_cada(prev_ev)} franjas. En las que VIALAB marca en riesgo alto o medio pasa en "
+                f"{uno_de_cada(prec)}: {numero(prec / prev_ev)} veces más a menudo. Por eso sirve para ordenar "
+                "prioridades, no para anunciar siniestros."
+            )
         alerta_min, alerta_max = sorted([s25["pct_alerta"], s26["pct_alerta"]])
-        st.markdown(
-            f"**Análisis de severidad.** El modelo de la pestaña Severidad detectó el {pct(s25['sensibilidad'], 0)} de "
-            f"los siniestros mortales de 2025 y el {pct(s26['sensibilidad'], 0)} de los de 2026. Para lograrlo marca "
-            f"entre el {pct(alerta_min, 0)} y el {pct(alerta_max, 0)} de los siniestros con víctimas, y alrededor de "
-            f"3 de cada 10 alertas corresponden a un siniestro mortal."
+        acierta.append(
+            f"En la pestaña Severidad, el modelo detectó el {pct(s25['sensibilidad'], 0)} de los siniestros mortales "
+            f"de 2025 y el {pct(s26['sensibilidad'], 0)} de los de 2026. Para lograrlo marca entre el "
+            f"{pct(alerta_min, 0)} y el {pct(alerta_max, 0)} de los siniestros con víctimas, y cerca de "
+            f"{round(5 * (s25['precision'] + s26['precision']))} de cada 10 alertas corresponden a un siniestro mortal."
         )
+        st.markdown("#### Qué tan bien acierta\n" + "\n".join(f"- {x}" for x in acierta))
+        if PROT:
+            st.caption(f"Medido con los datos de {ANIO_1} y de {ANIO_2}, que los modelos no usaron para aprender.")
 
-    meses_info = [MESES_NOMBRE[int(x) - 1] for x in (CTX or {}).get("meses_alerta_frecuente", [])]
-    limites = [
-        "**Fuente.** Los datos vienen de los informes de tránsito que consolida el Observatorio de la Secretaría "
-        "de Movilidad de Neiva. Puede haber subregistro: no todos los siniestros se reportan, y los fallecidos "
-        "que reportan las clínicas llegan sin los detalles del informe.",
-        "**Solo siniestros con víctimas.** Desde 2022 los choques simples ya no exigen informe, así que no son "
-        "comparables en el tiempo y no se usan.",
-        f"**Historial al {CORTE:%d/%m/%Y}.** Las predicciones usan el historial de ese corte hasta que se cargue "
-        "uno nuevo.",
-        "**Por comuna, no por cruce.** La predicción es para toda la comuna."
-        + (" Los puntos críticos orientan dónde ubicarse, pero su posición es aproximada." if PUNTOS else ""),
-        "**Sin datos de tráfico ni de operativos.** El modelo no conoce los aforos, el clima ni los controles que "
-        "ya se hicieron.",
+    fallas = []
+    if ERR:
+        casi_sin = [f for f in ERR["por_comuna"] if f["pct_alerta"] < 0.01]
+        if casi_sin:
+            casos_sin = sum(f["casos"] for f in casi_sin)
+            cuales = (("las comunas " if len(casi_sin) > 1 else "la comuna ")
+                      + lista_es([etiqueta_comuna(f["comuna"]) for f in casi_sin]))
+            fallas.append(
+                f"**Comunas que casi nunca prioriza.** En {cuales} casi nunca marca riesgo alto o medio, aunque allí "
+                f"ocurrió el {pct(casos_sin / ERR['positivos'], 0)} de los casos con víctimas de 2025 y 2026. No "
+                "conviene dejarlas sin presencia solo porque VIALAB no las priorice."
+            )
+        for f in ERR["por_comuna"]:
+            if f["pct_alerta"] >= 0.01 and f["recall"] is not None and f["recall"] < 0.25:
+                fallas.append(
+                    f"**Poca detección en la comuna {etiqueta_comuna(f['comuna'])}.** Marca en riesgo alto o medio el "
+                    f"{pct(f['pct_alerta'], 0)} de sus franjas, y en ellas ocurrieron {round(100 * f['recall'])} de "
+                    "cada 100 de sus casos con víctimas."
+                )
+        franjas_med = [f for f in ERR["por_franja"] if f["recall"] is not None]
+        if franjas_med:
+            mejor = max(franjas_med, key=lambda f: f["recall"])
+            bajas = ([f for f in franjas_med if f["recall"] < 0.5 * mejor["recall"]]
+                     or [min(franjas_med, key=lambda f: f["recall"])])
+            varias = len(bajas) > 1
+            texto = (f"**Menos detección en {'las franjas' if varias else 'la franja'} "
+                     f"{lista_es([texto_franja(f['franja']) for f in bajas])}.** VIALAB detecta ahí "
+                     f"{lista_es([str(round(100 * f['recall'])) for f in bajas])} de cada 100 casos con víctimas"
+                     + (", respectivamente" if varias else "")
+                     + f"; en la {texto_franja(mejor['franja'])}, {round(100 * mejor['recall'])} de cada 100.")
+            if HAY_PLAN and all(CTX["franja"].get(f["franja"], 0) > 0 for f in bajas):
+                texto += (f" Además, en {'esas franjas' if varias else 'esa franja'} un siniestro con víctimas tiene "
+                          "más probabilidad que el promedio de ser mortal.")
+            fallas.append(texto)
+    fallas += [
+        "**Por comuna, no por cruce.** El riesgo es para toda la comuna: no dice en qué calle o cruce ubicarse."
+        + (" Los puntos críticos orientan, pero su ubicación es aproximada." if PUNTOS else ""),
+        "**No conoce el tráfico, el clima ni los operativos ya hechos.**",
+        "**Puede haber subregistro.** No todos los siniestros se reportan, y los fallecidos que reportan las clínicas "
+        "llegan sin los detalles del informe.",
     ]
     if HAY_PLAN:
-        limites.append("**Señal de mortalidad.** Usa solo la comuna, la franja, el día, el mes y el festivo, y su "
-                       "capacidad para anticipar qué siniestros serán mortales es baja. Por eso orienta el tipo de "
-                       "acción, pero no el reparto de recursos.")
+        fallas.append("**La señal de mortalidad es una orientación.** Usa solo la comuna, la franja, el día, el mes y "
+                      "los festivos, y anticipa poco qué siniestros serán mortales. Por eso orienta el tipo de acción, "
+                      "pero no el reparto de recursos.")
+    meses_info = [MESES_NOMBRE[int(x) - 1] for x in (CTX or {}).get("meses_alerta_frecuente", [])]
     if meses_info:
-        nombres = (", ".join(meses_info[:-1]) + " y " + meses_info[-1]) if len(meses_info) > 1 else meses_info[0]
-        limites.append(f"**Señal de mortalidad por mes.** En {nombres} aparece en más de la mitad de las comunas y "
-                       "franjas, por el efecto del mes. El equipo está ajustando ese umbral.")
-    st.markdown("#### Límites que hay que tener presentes\n" + "\n".join(f"- {x}" for x in limites))
+        fallas.append(f"**Señal de mortalidad frecuente en {lista_es(meses_info)}.** En esos meses aparece en más de "
+                      "la mitad de las comunas y franjas, por el efecto del mes.")
+    st.markdown("#### Dónde puede fallar\n" + "\n".join(f"- {x}" for x in fallas))
+
+    st.markdown(
+        "#### De dónde salen los datos\n"
+        "- **Fuente:** informes de tránsito que consolida el Observatorio de la Secretaría de Movilidad de Neiva.\n"
+        "- **Solo siniestros con víctimas**, con al menos una persona herida o fallecida. Desde 2022 los choques "
+        "simples ya no exigen informe, así que no son comparables en el tiempo y no se usan.\n"
+        f"- **Corte:** los registros llegan hasta el **{CORTE:%d/%m/%Y}**. Se actualizan cada vez que el Observatorio "
+        f"entrega un corte nuevo; si la fecha del turno está a más de {DIAS_AVISO} días del corte, la app lo avisa.\n"
+        "- **Historial reciente:** siniestros con víctimas de los últimos 90 días en la comuna y la franja, y de los "
+        "últimos 90 y 365 días en la comuna."
+    )
+
+    glosario = [
+        ("Comuna", f"cada una de las {len(COMUNAS)} comunas urbanas de Neiva."),
+        ("Franja", f"bloque de 4 horas del día; hay {len(FRANJAS)} franjas por día."),
+        ("Siniestro con víctimas", "siniestro de tránsito con al menos una persona herida o fallecida."),
+        ("Riesgo estimado", "de cada 100 franjas con condiciones como esas, en cuántas se espera al menos un "
+                            "siniestro con víctimas."),
+        ("Nivel de riesgo", "alto, medio o bajo, según el riesgo estimado."),
+    ]
+    if HAY_PLAN:
+        glosario += [
+            ("Señal de mortalidad", "indica si un siniestro con víctimas en esa comuna y franja tiene más "
+                                    "probabilidad de lo normal de ser mortal."),
+            ("Acción recomendada", "lo que se sugiere hacer en la zona según el nivel de riesgo y la señal de "
+                                   "mortalidad."),
+        ]
+    glosario.append(("Corte de datos", "fecha hasta la que llegan los registros del Observatorio que usa la app."))
+    st.markdown("#### Glosario\n" + "\n".join(f"- **{a}:** {b}" for a, b in glosario))
+
+    # ── Nivel 2: ficha técnica, para la evaluación del proyecto ───────────────
+    if METRICAS and FICHA and ERR:
+        with st.expander("Ficha técnica: evaluación, errores y elección del modelo"):
+            anio_ref = DATOS["umbrales"].get("anio_referencia", "")
+            aprobados = DATOS["umbrales"].get("aprobados")
+            pl = PROT["pliegues"]
+            cv = "; ".join(f"{p['nombre']} entrena con {p['entrena']} y valida {p['valida']}" for p in pl)
+            st.markdown(
+                "##### Protocolo de evaluación\n"
+                f"- **Partición en el tiempo:** entrenamiento con {PROT['entrenamiento_final']}, prueba con "
+                f"{ANIO_1} y validación fuera de tiempo con {ANIO_2}.\n"
+                f"- **Hiperparámetros:** validación cruzada temporal de {len(pl)} pliegues ({cv}).\n"
+                f"- **Comparación de modelos:** bootstrap pareado de {miles(PROT['replicas_bootstrap'])} réplicas. Si "
+                "el intervalo del 95 % de la diferencia incluye el cero, no hay una diferencia clara.\n"
+                f"- **Umbrales:** riesgo alto y medio son los percentiles {PCTL['ocurrencia_alta']} y "
+                f"{PCTL['ocurrencia_media']} del riesgo estimado en {anio_ref}; la señal de mortalidad, el percentil "
+                f"{PCTL['mortalidad_alta']} de cada mes de {anio_ref}."
+                + (f" Los aprobó el equipo el {date.fromisoformat(aprobados):%d/%m/%Y}." if aprobados else "")
+            )
+
+            mods = METRICAS.get("modelos", {})
+            c_occ = (mods.get("ocurrencia_params") or {}).get("C")
+            a25, a26 = m25["matriz_alerta"], m26["matriz_alerta"]
+            h25, h26 = m25["matriz_alta"], m26["matriz_alta"]
+            prf = lambda m: f"{pct(m['precision'])} / {pct(m['recall'])} / {numero(m['f1'], 3)}"
+            filas = [
+                ("Comunas × franjas × días evaluados", miles(m25["n"]), miles(m26["n"])),
+                ("Con al menos un siniestro con víctimas", f"{miles(m25['positivos'])} ({pct(m25['prevalencia'])})",
+                 f"{miles(m26['positivos'])} ({pct(m26['prevalencia'])})"),
+                ("ROC-AUC", numero(m25["roc_auc"], 3), numero(m26["roc_auc"], 3)),
+                ("AUC-PR (veces el azar)", f"{numero(m25['auc_pr'], 4)} ({numero(m25['auc_pr_sobre_azar'])})",
+                 f"{numero(m26['auc_pr'], 4)} ({numero(m26['auc_pr_sobre_azar'])})"),
+                ("Captura con el 10 % y el 30 % de mayor riesgo", f"{pct(m25['recall_10'])} y {pct(m25['recall_30'])}",
+                 f"{pct(m26['recall_10'])} y {pct(m26['recall_30'])}"),
+                ("Lo mismo ordenando por el historial de 90 días",
+                 f"{pct(m25['recall_10_historial'])} y {pct(m25['recall_30_historial'])}",
+                 f"{pct(m26['recall_10_historial'])} y {pct(m26['recall_30_historial'])}"),
+                ("Razón de calibración (riesgo promedio / frecuencia real)", numero(m25["razon_calibracion"], 2),
+                 numero(m26["razon_calibracion"], 2)),
+                ("Riesgo alto o medio: celdas marcadas", pct(a25["pct_marcadas"]), pct(a26["pct_marcadas"])),
+                ("Riesgo alto o medio: Precision / Recall / F1", prf(a25), prf(a26)),
+                ("Riesgo alto: Precision / Recall / F1", prf(h25), prf(h26)),
+                ("Celdas con un siniestro mortal que quedan en riesgo alto o medio",
+                 pct(m25["pct_mortales_en_alerta"]), pct(m26["pct_mortales_en_alerta"])),
+            ]
+            st.markdown(
+                "##### Modelo de ocurrencia que usa la app\n"
+                + tabla_md(["Indicador", ANIO_1, ANIO_2], filas)
+            )
+            st.caption(
+                f"{art_occ['modelo']}" + (f" con C = {numero_corto(c_occ)}" if c_occ is not None else "")
+                + ". Cada celda es una comuna en una franja de un día. El umbral de operación es el riesgo alto o "
+                "medio: con él se miden Precision, Recall y F1. Matriz de confusión de 2025 y 2026 juntos: "
+                f"{miles(ERR['matriz_alerta']['vp'])} verdaderos positivos, {miles(ERR['matriz_alerta']['fp'])} falsos "
+                f"positivos, {miles(ERR['matriz_alerta']['fn'])} falsos negativos y {miles(ERR['matriz_alerta']['vn'])} "
+                "verdaderos negativos."
+            )
+
+            st.markdown("##### Errores por comuna y por franja (2025 y 2026 juntos)")
+            st.markdown(tabla_md(
+                ["Comuna", "Celdas con víctimas", "Franjas en alerta", "Detectadas", "Sin alerta"],
+                [(nombre_comuna(f["comuna"]), f["casos"], pct(f["pct_alerta"]),
+                  f"{f['detectados']} ({pct(f['recall'] or 0, 0)})", f["sin_alerta"]) for f in ERR["por_comuna"]]
+            ))
+            st.markdown(tabla_md(
+                ["Franja", "Celdas con víctimas", "Comunas en alerta", "Detectadas", "Sin alerta"],
+                [(f["franja"], f["casos"], pct(f["pct_alerta"]), f"{f['detectados']} ({pct(f['recall'] or 0, 0)})",
+                  f["sin_alerta"]) for f in ERR["por_franja"]]
+            ))
+            st.caption("Detectadas: celdas con víctimas que estaban marcadas en riesgo alto o medio; el porcentaje es "
+                       "el Recall de cada grupo. Sin alerta: falsos negativos.")
+
+            sel = FICHA["seleccion"]
+            criterios = lambda f: (f"{f['obligatorios']} obligatorios; {f['deseables']} deseables"
+                                   if f["obligatorios"] else "No aplica")
+            par = lambda v, d=4: f"{numero(v[0], d)} / {numero(v[1], d)}"
+            st.markdown(
+                "##### Cómo se eligió el modelo\n"
+                "Comparación de la validación de modelos, con la versión de referencia de cada uno. Las cifras son "
+                f"de {ANIO_1} / {ANIO_2_CORTO}.\n\n"
+                + tabla_md(
+                    ["Ocurrencia", "AUC-PR", "Captura con el 10 %", "Sobreajuste", "Criterios cumplidos", "Decisión"],
+                    [(f["modelo"], par(f["auc_pr"]), f"{pct(f['recall_10'][0], 0)} / {pct(f['recall_10'][1], 0)}",
+                      numero(f["sobreajuste"], 2), criterios(f), f["decision"]) for f in sel["ocurrencia"]]
+                )
+            )
+            candidatos = [f for f in sel["ocurrencia"] if f["obligatorios"]]
+            ref = next(f for f in candidatos if f["referencia"])
+            otros = [f for f in candidatos if not f["referencia"]]
+            cuenta = lambda t: int(str(t).split()[0])
+            puntos_sel = []
+            if otros and all(f["ic_delta_auc_pr"] and f["ic_delta_auc_pr"][0] < 0 < f["ic_delta_auc_pr"][1]
+                             for f in otros):
+                ic_txt = "; ".join(f"{f['modelo']}: [{con_signo(f['ic_delta_auc_pr'][0])}; "
+                                   f"{con_signo(f['ic_delta_auc_pr'][1])}]" for f in otros)
+                puntos_sel.append(f"Ningún modelo supera con claridad a la {ref['modelo'].lower()}: el intervalo del "
+                                  f"95 % de la diferencia de AUC-PR incluye el cero ({ic_txt}).")
+            ventajas = []
+            if otros and all(cuenta(ref["deseables"]) > cuenta(f["deseables"]) for f in otros):
+                ventajas.append(f"cumple más criterios deseables ({ref['deseables']}, frente a "
+                                + lista_es(sorted({f["deseables"] for f in otros})) + ")")
+            if otros and all(ref["sobreajuste"] < f["sobreajuste"] for f in otros):
+                ventajas.append(f"se sobreajusta menos ({numero(ref['sobreajuste'], 2)}, frente a "
+                                + lista_es([numero(f["sobreajuste"], 2) for f in otros]) + ")")
+            if otros and all(f["tamano_kb"] and ref["tamano_kb"] < f["tamano_kb"] for f in otros):
+                ventajas.append(f"es el más liviano ({miles(round(ref['tamano_kb']))} KB, frente a "
+                                + lista_es([f"{miles(round(f['tamano_kb']))} KB" for f in otros]) + ")")
+            ventajas.append("cada predicción se explica con sus coeficientes")
+            puntos_sel.append(f"Se eligió la {ref['modelo'].lower()} porque {lista_es(ventajas)}.")
+            fd = next((v for v in FICHA["variables_no_incluidas"] if v.get("en_la_app")), None)
+            if fd:
+                puntos_sel.append(
+                    "La app usa una variante de la regresión logística que agrega la combinación de franja y día"
+                    + (f", con C = {numero_corto(c_occ)}" if c_occ is not None else "")
+                    + f". Rinde igual que la de referencia: la diferencia de AUC-PR está entre {con_signo(fd['ic'][0])} "
+                    f"y {con_signo(fd['ic'][1])}."
+                )
+            puntos_sel.append("Sobreajuste: AUC-PR en el entrenamiento dividida por la AUC-PR media en la validación "
+                              "cruzada.")
+            st.markdown("\n".join(f"- {x}" for x in puntos_sel))
+
+            st.markdown(tabla_md(
+                ["Severidad", "ROC-AUC", "Detecta mortales", "ROC-AUC con y sin clínicos", "Criterios cumplidos",
+                 "Decisión"],
+                [(f["modelo"], par(f["roc_auc"], 3),
+                  f"{pct(f['sensibilidad'][0], 0)} / {pct(f['sensibilidad'][1], 0)}",
+                  f"{numero(f['roc_con_clinicos'], 2)} y {numero(f['roc_sin_clinicos'], 2)}", criterios(f),
+                  f["decision"]) for f in sel["mortalidad"]]
+            ))
+            ref_m = next(f for f in sel["mortalidad"] if f["referencia"])
+            for f in (f for f in sel["mortalidad"] if f["pasa"] is False):
+                comparacion = "por debajo de" if f["roc_sin_clinicos"] < ref_m["roc_sin_clinicos"] else "al nivel de"
+                st.markdown(
+                    f"- El {f['modelo']} no pasa: cumple {f['obligatorios']} criterios obligatorios. Su ventaja depende "
+                    "de los fallecidos que reportan las clínicas: sin esos registros su ROC-AUC baja de "
+                    f"{numero(f['roc_con_clinicos'], 2)} a {numero(f['roc_sin_clinicos'], 2)}, {comparacion} la "
+                    f"{ref_m['modelo'].lower()} ({numero(ref_m['roc_sin_clinicos'], 2)})."
+                )
+
+            c_sev = (mods.get("severidad_params") or {}).get("C")
+            lo, hi = FICHA.get("calibracion_aceptable", [0.8, 1.25])
+            hip = []
+            bus = FICHA.get("busqueda_c_app", [])
+            if bus and c_occ is not None:
+                mejores = sorted((b["auc_pr_cv"] for b in bus), reverse=True)
+                hip.append(
+                    f"**Ocurrencia:** C = {numero_corto(c_occ)}. AUC-PR media en la validación cruzada según C: "
+                    + "; ".join(f"C = {numero_corto(b['C'])}: {numero(b['auc_pr_cv'], 4)}" for b in bus) + "."
+                    + (" Los mejores valores quedan prácticamente empatados."
+                       if len(mejores) > 1 and mejores[0] - mejores[1] < 5e-4 else "")
+                )
+            razones = (m25["razon_calibracion"], m26["razon_calibracion"])
+            hip.append(
+                f"**Calibración de la ocurrencia:** el riesgo estimado promedio es {numero(razones[0], 2)} y "
+                f"{numero(razones[1], 2)} veces la frecuencia real en 2025 y 2026 (el criterio pide entre "
+                f"{numero_corto(lo)} y {numero_corto(hi)})."
+                + (" Por eso el porcentaje se puede leer como una frecuencia esperada."
+                   if all(lo <= x <= hi for x in razones) else "")
+            )
+            recal = {x["metodo"]: x["razon"] for x in FICHA.get("recalibracion_severidad", [])}
+            texto_sev = (f"**Severidad:** {art_sev['modelo'].lower()}"
+                         + (f", C = {numero_corto(c_sev)}" if c_sev is not None else "")
+                         + f", alerta desde un puntaje de {numero(s25['umbral'], 2)}. Los pesos hacen que el puntaje "
+                         f"promedio sea {numero(s25['razon_calibracion'])} y {numero(s26['razon_calibracion'])} veces la "
+                         "frecuencia real: sirve como alerta, no como probabilidad.")
+            if "Platt" in recal:
+                fuera = [anio for anio, x in zip(("2025", "2026"), recal["Platt"]) if not lo <= x <= hi]
+                texto_sev += (f" Con la recalibración de Platt la razón queda en {numero(recal['Platt'][0], 2)} y "
+                              f"{numero(recal['Platt'][1], 2)}"
+                              + (f" (fuera del rango en {lista_es(fuera)})" if fuera else "")
+                              + "; todavía no se aplica en la app.")
+            hip.append(texto_sev)
+            st.markdown("##### Hiperparámetros y calibración\n" + "\n".join(f"- {x}" for x in hip))
+
+            variables = FICHA["variables_no_incluidas"]
+            st.markdown(
+                "##### Variables adicionales que se probaron\n"
+                + tabla_md(
+                    ["Variable", f"Cambio en AUC-PR ({ANIO_1} / {ANIO_2_CORTO})", "Intervalo del 95 %", "Resultado"],
+                    [(v["variable"] + (" (la usa la app)" if v.get("en_la_app") else ""),
+                      f"{con_signo(v['delta_auc_pr'][0])} / {con_signo(v['delta_auc_pr'][1])}",
+                      f"[{con_signo(v['ic'][0])}; {con_signo(v['ic'][1])}]", v["resultado"]) for v in variables]
+                )
+            )
+            if all(v["ic"][0] < 0 < v["ic"][1] for v in variables):
+                st.caption("Ninguna mejora la predicción de forma clara: en todas, el intervalo incluye el cero.")
+
+            filas_s = [
+                ("Siniestros con víctimas evaluados", miles(s25["n"]), miles(s26["n"])),
+                ("Mortales", f"{s25['positivos']} ({pct(s25['prevalencia'])})",
+                 f"{s26['positivos']} ({pct(s26['prevalencia'])})"),
+                ("ROC-AUC", numero(s25["roc_auc"], 3), numero(s26["roc_auc"], 3)),
+                ("AUC-PR", numero(s25["auc_pr"], 3), numero(s26["auc_pr"], 3)),
+                ("Precision / Recall / F1",
+                 f"{pct(s25['precision'])} / {pct(s25['sensibilidad'])} / {numero(s25['f1'], 3)}",
+                 f"{pct(s26['precision'])} / {pct(s26['sensibilidad'])} / {numero(s26['f1'], 3)}"),
+                ("Especificidad", pct(s25["especificidad"]), pct(s26["especificidad"])),
+                ("Siniestros marcados en alerta", pct(s25["pct_alerta"]), pct(s26["pct_alerta"])),
+            ]
+            st.markdown("##### Modelo de la pestaña Severidad\n" + tabla_md(["Indicador", ANIO_1, ANIO_2], filas_s))
+
+            st.caption(
+                f"Métricas de la app medidas el {date.fromisoformat(METRICAS['medido']):%d/%m/%Y}"
+                + (f" con scikit-learn {METRICAS['scikit_learn']}" if METRICAS.get("scikit_learn") else "")
+                + f". Comparación de modelos y variables: validación del {date.fromisoformat(PROT['validado']):%d/%m/%Y}."
+            )
 
     st.caption(
         f"Modelo de ocurrencia: {art_occ['modelo']}. Modelo de severidad: {art_sev['modelo']}. "
