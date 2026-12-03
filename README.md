@@ -57,7 +57,8 @@ Si se reemplaza un `.pkl`, hay que guardarlo con scikit-learn 1.6.1 o cambiar es
 
 ## Datos y límites
 
-- Fuente: registros de siniestros del Observatorio de la Secretaría de Movilidad de Neiva, de enero de 2020 al 20 de septiembre de 2026. Este repositorio solo tiene conteos agregados, sin datos personales.
+- Fuente: registros de siniestros del Observatorio de la Secretaría de Movilidad de Neiva, de enero de 2020 al 28 de noviembre de 2026 (corte del Observatorio). Este repositorio solo tiene conteos agregados, sin datos personales.
+- Evaluación: prueba con 2025, validación fuera de tiempo del 1 de enero al 20 de septiembre de 2026 y validación final del 21 de septiembre al 28 de noviembre de 2026. La validación final se hizo una sola vez, con los modelos y los umbrales congelados; la cifra de mortalidad de ese periodo es provisional porque las clínicas pueden reportar fallecidos tarde.
 - Solo se usan los siniestros con víctimas. Puede haber subregistro.
 - Los umbrales de riesgo son los percentiles 70 y 90 de la probabilidad de ocurrencia en 2024, aprobados por el equipo el 19 de octubre de 2026.
 - La señal de mortalidad usa un umbral distinto para cada mes: el percentil 75 de la probabilidad según el contexto en ese mes de 2024. Así se activa en cerca del 25 % de las comunas y franjas cada mes, en lugar de más de la mitad en septiembre, noviembre y diciembre. Es una señal de apoyo para elegir el tipo de acción; el reparto de recursos depende solo del riesgo estimado de ocurrencia.
