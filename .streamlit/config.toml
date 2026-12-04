@@ -1,0 +1,9 @@
+# Colores de la app: botones, pestañas y controles en azul, para que el rojo quede solo para el riesgo alto.
+# Se define un azul para el tema claro y otro para el oscuro, así la app sigue el modo del dispositivo.
+# Streamlit lee este archivo desde la carpeta donde se ejecuta `streamlit run` (en Render, la raíz del repositorio).
+
+[theme.light]
+primaryColor = "#1f6fb2"
+
+[theme.dark]
+primaryColor = "#3b8de0"
